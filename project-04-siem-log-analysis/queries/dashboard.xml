@@ -1,0 +1,192 @@
+<dashboard version="1.1" theme="dark">
+  <label>SOC Security Operations Dashboard — MarkKings Group LLC</label>
+  <description>Project 04: SIEM Log Analysis | By Akam Dasi | MarkKings Group LLC</description>
+
+  <!-- ============================================================
+       Row 1: Summary Statistics
+       ============================================================ -->
+  <row>
+    <panel>
+      <single>
+        <title>Total Failed Logins (All Time)</title>
+        <search>
+          <query>index=botsv1 (sourcetype="WinEventLog:Security" EventCode=4625) OR (sourcetype="linux_secure" "Failed password") | stats count</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x53a051","0xf8be34","0xf1813f","0xdc4e41"]</option>
+        <option name="rangeValues">[0,50,200]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <single>
+        <title>Unique Attacking IPs</title>
+        <search>
+          <query>index=botsv1 (sourcetype="WinEventLog:Security" EventCode=4625) OR (sourcetype="linux_secure" "Failed password") | rex "from (?&lt;src_ip&gt;\d+\.\d+\.\d+\.\d+)" | stats dc(src_ip) as unique_ips | eval result = unique_ips</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x53a051","0xf8be34","0xdc4e41"]</option>
+        <option name="rangeValues">[0,5,20]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <single>
+        <title>Web Attacks Detected</title>
+        <search>
+          <query>index=botsv1 sourcetype="stream:http" | where match(uri_query,"(?i)(UNION|SELECT|script|../|OR 1=1)") | stats count</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x53a051","0xf8be34","0xdc4e41"]</option>
+        <option name="rangeValues">[0,10,50]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <single>
+        <title>Suricata IDS Alerts</title>
+        <search>
+          <query>index=botsv1 sourcetype="suricata" | stats count</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x53a051","0xf8be34","0xdc4e41"]</option>
+        <option name="rangeValues">[0,100,500]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+  </row>
+
+  <!-- ============================================================
+       Row 2: Failed Logins Over Time
+       ============================================================ -->
+  <row>
+    <panel>
+      <chart>
+        <title>Failed Login Attempts Over Time</title>
+        <search>
+          <query>index=botsv1 (sourcetype="WinEventLog:Security" EventCode=4625 OR (sourcetype="linux_secure" "Failed password")) | timechart span=1h count as "Failed Logins"</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">line</option>
+        <option name="charting.axisTitleX.text">Time</option>
+        <option name="charting.axisTitleY.text">Failed Login Count</option>
+        <option name="charting.chart.nullValueMode">zero</option>
+        <option name="charting.seriesColors">["0xdc4e41"]</option>
+        <option name="charting.legend.placement">bottom</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- ============================================================
+       Row 3: Top Attacking IPs and Alert Severity
+       ============================================================ -->
+  <row>
+    <panel>
+      <chart>
+        <title>Top 10 Attacking Source IPs (Failed Logins)</title>
+        <search>
+          <query>index=botsv1 (sourcetype="WinEventLog:Security" EventCode=4625) OR (sourcetype="linux_secure" "Failed password") | rex "from (?&lt;src_ip&gt;\d+\.\d+\.\d+\.\d+)" | rex "Source Network Address:\s+(?&lt;win_src&gt;\S+)" | eval src = coalesce(src_ip, win_src) | where isnotnull(src) AND src != "-" AND src != "127.0.0.1" | stats count as failures by src | sort -failures | head 10</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.axisTitleX.text">Source IP</option>
+        <option name="charting.axisTitleY.text">Failure Count</option>
+        <option name="charting.seriesColors">["0xf1813f"]</option>
+        <option name="charting.legend.placement">none</option>
+      </chart>
+    </panel>
+    <panel>
+      <chart>
+        <title>Suricata Alert Severity Distribution</title>
+        <search>
+          <query>index=botsv1 sourcetype="suricata" | eval severity_label = case(alert.severity == "1", "1-Critical", alert.severity == "2", "2-High", alert.severity == "3", "3-Medium", alert.severity == "4", "4-Low", true(), "Unknown") | stats count by severity_label | sort severity_label</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">pie</option>
+        <option name="charting.seriesColors">["0xdc4e41","0xf1813f","0xf8be34","0x53a051","0x0099cc"]</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- ============================================================
+       Row 4: Web Attack Details
+       ============================================================ -->
+  <row>
+    <panel>
+      <table>
+        <title>Web Application Attacks Detected</title>
+        <search>
+          <query>index=botsv1 sourcetype="stream:http" | eval attack_type = case(match(uri_query,"(?i)(UNION|SELECT|DROP|INSERT|UPDATE)"), "SQL Injection", match(uri_query,"(?i)(script|onerror|onload|alert\()"), "XSS", match(uri_path,"(\.\./|%2e%2e)"), "Path Traversal", match(uri_path,"(?i)(etc/passwd|win.ini)"), "LFI", true(), null()) | where isnotnull(attack_type) | stats count by src_ip, attack_type, uri_path | sort -count | head 20</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">20</option>
+        <option name="dataOverlayMode">none</option>
+        <format type="color" field="attack_type">
+          <colorPalette type="map">{"SQL Injection": "#dc4e41", "XSS": "#f1813f", "Path Traversal": "#f8be34", "LFI": "#f8be34"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ============================================================
+       Row 5: Top Targeted Destinations
+       ============================================================ -->
+  <row>
+    <panel>
+      <table>
+        <title>Top Targeted Destination Hosts</title>
+        <search>
+          <query>index=botsv1 | stats count by dest | sort -count | head 10 | rename dest as "Target Host", count as "Event Count"</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+      </table>
+    </panel>
+    <panel>
+      <table>
+        <title>Port Scan Detection — Top Scanners</title>
+        <search>
+          <query>index=botsv1 sourcetype="stream:tcp" | stats dc(dest_port) as unique_ports count as attempts by src_ip, dest_ip | where unique_ports >= 10 | sort -unique_ports | head 15 | rename src_ip as "Scanner IP", dest_ip as "Target IP", unique_ports as "Unique Ports", attempts as "Connection Attempts"</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">15</option>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ============================================================
+       Row 6: Recent Suricata Alerts
+       ============================================================ -->
+  <row>
+    <panel>
+      <table>
+        <title>Recent Suricata IDS Alerts</title>
+        <search>
+          <query>index=botsv1 sourcetype="suricata" | eval severity_label = case(alert.severity == "1", "Critical", alert.severity == "2", "High", alert.severity == "3", "Medium", true(), "Low") | table _time, src_ip, dest_ip, dest_port, alert.signature, severity_label | sort -_time | head 25</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">25</option>
+        <format type="color" field="severity_label">
+          <colorPalette type="map">{"Critical": "#dc4e41", "High": "#f1813f", "Medium": "#f8be34", "Low": "#53a051"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+</dashboard>

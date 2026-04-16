@@ -1,0 +1,234 @@
+| ============================================================
+| detection-queries.spl
+| Project 04: SIEM Log Analysis and Alert Tuning
+| MarkKings Group LLC | By Akam Dasi
+|
+| USAGE: Copy individual queries into Splunk Search app.
+|        Set time range to "All Time" for BOTS dataset.
+|        Save as Alerts with appropriate schedules.
+|
+| INDEX: All queries assume index=botsv1 (BOTS dataset)
+|        Replace with your actual index name if different.
+| ============================================================
+
+
+| ============================================================
+| QUERY 01: SSH Brute Force Detection
+| MITRE ATT&CK: T1110.001 - Brute Force: Password Guessing
+| Alert Trigger: More than 10 failures from one IP in 5 min
+| ============================================================
+
+index=botsv1 (sourcetype="linux_secure" OR sourcetype="syslog")
+    ("Failed password" OR "Invalid user" OR "authentication failure")
+| rex field=_raw "from (?<src_ip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"
+| rex field=_raw "for (invalid user )?(?<target_user>\w+) "
+| bucket _time span=5m
+| stats count as attempt_count dc(target_user) as unique_users by src_ip, _time
+| where attempt_count > 10
+| eval risk="HIGH"
+| eval mitre_technique="T1110.001"
+| eval description="SSH Brute Force - " + attempt_count + " attempts from " + src_ip
+| table _time, src_ip, attempt_count, unique_users, risk, mitre_technique, description
+| sort -attempt_count
+
+
+| ============================================================
+| QUERY 02: Windows Failed Login Brute Force (Event ID 4625)
+| MITRE ATT&CK: T1110 - Brute Force
+| Alert Trigger: More than 5 failures in 5 minutes
+| ============================================================
+
+index=botsv1 sourcetype="WinEventLog:Security" EventCode=4625
+| rex field=_raw "Account Name:\s+(?<username>[^\r\n]+)"
+| rex field=_raw "Source Network Address:\s+(?<src_ip>[^\r\n]+)"
+| where src_ip != "-" AND src_ip != "127.0.0.1" AND src_ip != "::1"
+| bucket _time span=5m
+| stats count as failures dc(username) as unique_accounts by src_ip, _time
+| where failures > 5
+| eval risk = case(failures > 20, "CRITICAL", failures > 10, "HIGH", true(), "MEDIUM")
+| eval mitre_technique = "T1110"
+| table _time, src_ip, failures, unique_accounts, risk, mitre_technique
+| sort -failures
+
+
+| ============================================================
+| QUERY 03: Successful Login After Multiple Failures (T1110)
+| Detects brute force success: 5+ failures followed by success
+| MITRE ATT&CK: T1110 - Brute Force (successful)
+| ============================================================
+
+index=botsv1 sourcetype="WinEventLog:Security"
+| eval event_type = case(EventCode=="4625", "failure", EventCode=="4624", "success", true(), "other")
+| where event_type != "other"
+| rex field=_raw "Account Name:\s+(?<username>[^\r\n]+)"
+| rex field=_raw "Source Network Address:\s+(?<src_ip>[^\r\n]+)"
+| transaction username src_ip maxspan=30m
+| where searchmatch("EventCode=4625") AND searchmatch("EventCode=4624")
+| eval alert = "Brute force success: " + username + " from " + src_ip
+| table _time, username, src_ip, alert
+
+
+| ============================================================
+| QUERY 04: Nmap Port Scan Detection
+| MITRE ATT&CK: T1046 - Network Service Discovery
+| Alert Trigger: Single IP scanning 20+ unique ports
+| ============================================================
+
+index=botsv1 sourcetype="stream:tcp"
+| stats dc(dest_port) as unique_ports count as connection_attempts by src_ip, dest_ip
+| where unique_ports >= 20
+| eval scan_type = case(
+    unique_ports >= 1000, "Full Port Scan",
+    unique_ports >= 100, "Large Range Scan",
+    unique_ports >= 20, "Port Scan"
+    )
+| eval risk = "HIGH"
+| eval mitre_technique = "T1046"
+| table src_ip, dest_ip, unique_ports, connection_attempts, scan_type, risk, mitre_technique
+| sort -unique_ports
+
+
+| ============================================================
+| QUERY 05: Nmap Detection via Suricata IDS Alerts
+| MITRE ATT&CK: T1046 - Network Service Discovery
+| ============================================================
+
+index=botsv1 sourcetype="suricata"
+    (alert.signature="*nmap*" OR alert.signature="*SCAN*" OR alert.category="*Attempted Information Leak*")
+| stats count by src_ip, alert.signature, alert.severity
+| sort -count
+| eval risk = case(alert.severity == "1", "CRITICAL",
+                   alert.severity == "2", "HIGH",
+                   alert.severity == "3", "MEDIUM",
+                   true(), "LOW")
+| table src_ip, alert.signature, count, risk
+
+
+| ============================================================
+| QUERY 06: SQL Injection Attack Detection
+| MITRE ATT&CK: T1190 - Exploit Public-Facing Application
+| Alert Trigger: SQLi patterns in HTTP requests
+| ============================================================
+
+index=botsv1 sourcetype="stream:http" http_method=GET OR http_method=POST
+| eval sqli_indicators = if(
+    match(uri_query, "(?i)(UNION|SELECT|INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|EXEC|CAST|CONVERT|CHAR|NCHAR|VARCHAR|NVARCHAR|ALTER|BEGIN|FROM|WHERE|GROUP|ORDER|HAVING|LIMIT|OFFSET|SLEEP|BENCHMARK|WAITFOR|xp_cmdshell|information_schema|sysobjects|syscolumns)") OR
+    match(uri_query, "('|%27|%60|--|%23|#|/\*|\*/|@@|@[a-z])") OR
+    match(form_data, "(?i)(UNION SELECT|'+OR+'|'--|\\'--)")
+    , "SQLI_DETECTED", "")
+| where sqli_indicators = "SQLI_DETECTED"
+| stats count by src_ip, uri_path, uri_query
+| eval risk = "HIGH"
+| eval mitre_technique = "T1190"
+| table src_ip, uri_path, uri_query, count, risk, mitre_technique
+| sort -count
+
+
+| ============================================================
+| QUERY 07: Directory Traversal Detection
+| MITRE ATT&CK: T1083 - File and Directory Discovery
+| ============================================================
+
+index=botsv1 sourcetype="stream:http"
+| where match(uri_path, "(\.\./|%2e%2e%2f|%2e%2e/|\.\.%2f|%252e%252e%252f)") OR
+        match(uri_path, "(etc/passwd|etc/shadow|win.ini|boot.ini|/proc/self)")
+| stats count by src_ip, uri_path, status
+| eval risk = "HIGH"
+| eval mitre_technique = "T1083"
+| table src_ip, uri_path, status, count, risk, mitre_technique
+| sort -count
+
+
+| ============================================================
+| QUERY 08: Web Scanning / Forced Browsing (404 Flood)
+| MITRE ATT&CK: T1595 - Active Scanning
+| Alert Trigger: IP generating 20+ HTTP 404 errors
+| ============================================================
+
+index=botsv1 sourcetype="stream:http" status=404
+| stats count as error_count dc(uri_path) as unique_paths by src_ip
+| where error_count > 20
+| eval risk = case(error_count > 100, "HIGH", error_count > 50, "MEDIUM", true(), "LOW")
+| eval mitre_technique = "T1595"
+| eval scan_type = "Forced Browsing / Directory Enumeration"
+| table src_ip, error_count, unique_paths, risk, scan_type, mitre_technique
+| sort -error_count
+
+
+| ============================================================
+| QUERY 09: Top Attacking Source IPs (All Categories)
+| MITRE ATT&CK: Multiple
+| Useful for: Threat intel lookup, IP blocklist creation
+| ============================================================
+
+index=botsv1
+| eval attack_type = case(
+    sourcetype="linux_secure" AND match(_raw, "Failed password|Invalid user"), "Brute Force SSH",
+    sourcetype="WinEventLog:Security" AND EventCode="4625", "Brute Force Windows",
+    sourcetype="stream:http" AND match(uri_query, "(?i)(UNION|SELECT|OR 1=1)"), "SQL Injection",
+    sourcetype="stream:http" AND status="404" AND count > 20, "Web Scanning",
+    sourcetype="suricata" AND match(alert.signature, "(?i)nmap|scan"), "Port Scanning",
+    true(), "Other"
+    )
+| stats count by src_ip, attack_type
+| sort -count
+| head 20
+
+
+| ============================================================
+| QUERY 10: Privilege Escalation Detection (Windows Event 4672)
+| MITRE ATT&CK: T1078 - Valid Accounts
+| Alert: New logon with admin privileges (special logon)
+| ============================================================
+
+index=botsv1 sourcetype="WinEventLog:Security" EventCode=4672
+| rex field=_raw "Account Name:\s+(?<username>[^\r\n]+)"
+| rex field=_raw "Logon ID:\s+(?<logon_id>[^\r\n]+)"
+| where username != "SYSTEM" AND username != "LOCAL SERVICE" AND username != "NETWORK SERVICE"
+| stats count by username, host, _time
+| eval risk = "HIGH"
+| eval mitre_technique = "T1078"
+| eval description = "Special privileges assigned to: " + username + " on " + host
+| table _time, username, host, count, risk, description
+| sort -_time
+
+
+| ============================================================
+| QUERY 11: New Service Installed (Windows Event 7045)
+| MITRE ATT&CK: T1543.003 - Create or Modify System Process: Windows Service
+| Alert: Any new service installation
+| ============================================================
+
+index=botsv1 sourcetype="WinEventLog:System" EventCode=7045
+| rex field=_raw "Service Name:\s+(?<service_name>[^\r\n]+)"
+| rex field=_raw "Service File Name:\s+(?<service_path>[^\r\n]+)"
+| rex field=_raw "Service Account:\s+(?<service_account>[^\r\n]+)"
+| eval suspicious = if(
+    match(service_path, "(?i)(temp|tmp|appdata|public|downloads|recycle)") OR
+    match(service_path, "(?i)(powershell|cmd|wscript|cscript|mshta)"),
+    "SUSPICIOUS", "NORMAL")
+| table _time, host, service_name, service_path, service_account, suspicious
+| sort -_time
+
+
+| ============================================================
+| QUERY 12: Malware C2 Beaconing (Regular Outbound Intervals)
+| MITRE ATT&CK: T1071 - Application Layer Protocol
+| Looks for suspiciously regular outbound connection intervals
+| ============================================================
+
+index=botsv1 sourcetype="stream:http"
+| stats count as conn_count
+        values(dest_port) as ports
+        min(_time) as first_seen
+        max(_time) as last_seen
+        range(_time) as time_span
+        by src_ip, dest_ip
+| eval avg_interval = if(conn_count > 1, time_span / (conn_count - 1), null())
+| where conn_count > 5
+| eval regularity = if(avg_interval > 0 AND avg_interval < 300, "POSSIBLE_BEACON", "NORMAL")
+| where regularity = "POSSIBLE_BEACON"
+| eval risk = "MEDIUM"
+| eval mitre_technique = "T1071"
+| table src_ip, dest_ip, conn_count, avg_interval, first_seen, last_seen, risk, mitre_technique
+| sort -conn_count

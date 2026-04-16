@@ -1,0 +1,239 @@
+| ============================================================
+| splunk-hunting.spl
+| Project 08: Threat Hunting Exercise
+| MarkKings Group LLC | By Akam Dasi
+|
+| PURPOSE: Splunk SPL queries for hunting LotL (Living-off-the-Land)
+|          techniques using Sysmon and Windows Event Logs.
+|
+| USAGE: Run queries in Splunk Search & Reporting app.
+|        Requires Sysmon data in index=sysmon or index=wineventlog.
+|        Adjust index name to match your Splunk setup.
+|
+| Sysmon Event IDs used:
+|   EID 1  - Process Create
+|   EID 3  - Network Connection
+|   EID 11 - FileCreate
+|   EID 12 - Registry event
+|   EID 13 - Registry value set
+| ============================================================
+
+
+| ============================================================
+| HUNT 01: PowerShell Encoded Commands
+| MITRE ATT&CK: T1059.001 — PowerShell
+| Hypothesis: Attacker uses -EncodedCommand to evade string detection
+| ============================================================
+
+index=sysmon EventCode=1
+    (Image="*\\powershell.exe" OR Image="*\\pwsh.exe")
+| where match(CommandLine, "(?i)-enc\s|-EncodedCommand|-e\s[A-Za-z0-9+/=]{20,}")
+| eval base64_payload = replace(CommandLine, ".*(?:-enc|-EncodedCommand|-e)\s+([A-Za-z0-9+/=]+).*", "\1")
+| table _time, Computer, User, Image, CommandLine, ParentImage, ParentCommandLine
+| sort -_time
+
+
+| ============================================================
+| HUNT 02: PowerShell Download Cradles
+| MITRE ATT&CK: T1059.001, T1105 — PowerShell + Download
+| Hypothesis: Attacker downloads tools using IEX, DownloadString, WebClient
+| ============================================================
+
+index=sysmon EventCode=1
+    (Image="*\\powershell.exe" OR Image="*\\pwsh.exe")
+| where match(CommandLine, "(?i)(IEX|Invoke-Expression|DownloadString|DownloadFile|WebClient|Net\.WebClient|WebRequest|Invoke-WebRequest|iwr\s|curl\s|wget\s)")
+| eval risk = "HIGH"
+| eval mitre = "T1059.001 / T1105"
+| table _time, Computer, User, CommandLine, ParentImage, risk, mitre
+| sort -_time
+
+
+| ============================================================
+| HUNT 03: Certutil Abuse — File Download and Decode
+| MITRE ATT&CK: T1105, T1059.003
+| Hypothesis: Certutil used to download files or decode base64 payloads
+| ============================================================
+
+index=sysmon EventCode=1 Image="*\\certutil.exe"
+| where match(CommandLine, "(?i)(-urlcache|-decode|-decodehex|-f\s)")
+| eval hunt_finding = "Certutil with suspicious arguments"
+| eval risk = "HIGH"
+| eval mitre = "T1105"
+| table _time, Computer, User, CommandLine, ParentImage, hunt_finding, risk, mitre
+| sort -_time
+
+
+| ============================================================
+| HUNT 04: BITSAdmin Abuse
+| MITRE ATT&CK: T1197 — BITS Jobs
+| Hypothesis: Attacker uses bitsadmin to download tools silently
+| ============================================================
+
+index=sysmon EventCode=1 Image="*\\bitsadmin.exe"
+| where match(CommandLine, "(?i)(/transfer|/addfile|/resume|/setnotifycmdline)")
+| eval hunt_finding = "BITSAdmin transfer command"
+| eval risk = "MEDIUM"
+| eval mitre = "T1197"
+| table _time, Computer, User, CommandLine, ParentImage, hunt_finding, risk, mitre
+| sort -_time
+
+
+| ============================================================
+| HUNT 05: WMI Process Spawning
+| MITRE ATT&CK: T1047 — Windows Management Instrumentation
+| Hypothesis: WMI used to spawn processes for execution or persistence
+| ============================================================
+
+index=sysmon EventCode=1
+| where match(ParentImage, "(?i)(WmiPrvSE\.exe|wmiprvse\.exe)")
+| where Image != "C:\\Windows\\System32\\WerFault.exe"
+| eval hunt_finding = "Process spawned by WMI provider host"
+| eval risk = "HIGH"
+| eval mitre = "T1047"
+| table _time, Computer, User, Image, CommandLine, ParentImage, hunt_finding, risk, mitre
+| sort -_time
+
+
+| ============================================================
+| HUNT 06: Suspicious LOLBins Execution
+| MITRE ATT&CK: T1218 — System Binary Proxy Execution
+| Hypothesis: LOLBins (regsvr32, rundll32, mshta) used to execute payloads
+| ============================================================
+
+index=sysmon EventCode=1
+| eval lolbin = case(
+    match(Image, "(?i)regsvr32\.exe"), "regsvr32",
+    match(Image, "(?i)mshta\.exe"), "mshta",
+    match(Image, "(?i)wscript\.exe"), "wscript",
+    match(Image, "(?i)cscript\.exe"), "cscript",
+    match(Image, "(?i)installutil\.exe"), "installutil",
+    match(Image, "(?i)certutil\.exe"), "certutil",
+    true(), null()
+    )
+| where isnotnull(lolbin)
+| eval risk = case(
+    lolbin IN ("mshta", "regsvr32"), "HIGH",
+    lolbin IN ("wscript", "cscript"), "MEDIUM",
+    true(), "MEDIUM"
+    )
+| eval mitre = "T1218"
+| table _time, Computer, User, lolbin, Image, CommandLine, ParentImage, risk, mitre
+| sort -_time
+
+
+| ============================================================
+| HUNT 07: Unusual Parent-Child Process Relationships
+| MITRE ATT&CK: T1055, T1059
+| Hypothesis: Malware spawning command interpreters from unexpected parents
+| ============================================================
+
+index=sysmon EventCode=1
+    (Image="*\\cmd.exe" OR Image="*\\powershell.exe" OR Image="*\\wscript.exe")
+| where match(ParentImage, "(?i)(outlook\.exe|winword\.exe|excel\.exe|mspaint\.exe|notepad\.exe|iexplore\.exe|chrome\.exe|firefox\.exe|acrobat\.exe)")
+| eval hunt_finding = "Command interpreter spawned by Office/browser/viewer application"
+| eval risk = "CRITICAL"
+| eval mitre = "T1059"
+| table _time, Computer, User, Image, CommandLine, ParentImage, hunt_finding, risk, mitre
+| sort -_time
+
+
+| ============================================================
+| HUNT 08: PowerShell Network Connections
+| MITRE ATT&CK: T1071.001 — Web Protocols, T1059.001
+| Hypothesis: PowerShell making outbound connections for C2 or data exfil
+| ============================================================
+
+index=sysmon EventCode=3
+    (Image="*\\powershell.exe" OR Image="*\\pwsh.exe")
+| where DestinationIp != "127.0.0.1"
+  AND DestinationIp != "::1"
+  AND NOT match(DestinationIp, "^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)")
+| stats count as connection_count dc(DestinationIp) as unique_ips
+      values(DestinationIp) as dest_ips
+      values(DestinationPort) as dest_ports
+      by SourceIp, Image, Computer
+| where unique_ips > 0
+| eval risk = "HIGH"
+| eval mitre = "T1071.001 / T1059.001"
+| table Computer, Image, unique_ips, connection_count, dest_ips, dest_ports, risk, mitre
+| sort -connection_count
+
+
+| ============================================================
+| HUNT 09: Scheduled Task Creation with Suspicious Actions
+| MITRE ATT&CK: T1053.005 — Scheduled Task
+| Hypothesis: Attackers creating scheduled tasks for persistence
+| ============================================================
+
+index=wineventlog EventCode=4698
+| rex field=_raw "Task Name:\s+(?<task_name>[^\r\n]+)"
+| rex field=_raw "Task Content:[\s\S]*?<Exec>[\s\S]*?<Command>(?<task_command>[^<]+)"
+| eval suspicious = if(
+    match(task_command, "(?i)(powershell|cmd|wscript|cscript|mshta|rundll32|regsvr32|certutil)") OR
+    match(task_name, "(?i)(update|windows|microsoft|security|svchost)")
+    , "SUSPICIOUS", "NORMAL")
+| where suspicious = "SUSPICIOUS"
+| eval risk = "HIGH"
+| eval mitre = "T1053.005"
+| table _time, Computer, task_name, task_command, suspicious, risk, mitre
+| sort -_time
+
+
+| ============================================================
+| HUNT 10: Registry Run Key Modifications
+| MITRE ATT&CK: T1547.001 — Registry Run Keys / Startup Folder
+| Hypothesis: Malware adding persistence via registry Run keys
+| ============================================================
+
+index=sysmon EventCode=13
+| where match(TargetObject, "(?i)(\\CurrentVersion\\Run|\\CurrentVersion\\RunOnce)")
+| where NOT match(Details, "(?i)(system32|program files|windows\\system)")
+| eval hunt_finding = "Non-standard executable added to Run key"
+| eval risk = "HIGH"
+| eval mitre = "T1547.001"
+| table _time, Computer, User, TargetObject, Details, Image, hunt_finding, risk, mitre
+| sort -_time
+
+
+| ============================================================
+| HUNT 11: File Written to Suspicious Locations
+| MITRE ATT&CK: T1105 — Ingress Tool Transfer
+| Hypothesis: Malware dropped to temp, AppData, or Public directories
+| ============================================================
+
+index=sysmon EventCode=11
+| where match(TargetFilename, "(?i)(\\Temp\\|\\AppData\\|\\Public\\|\\ProgramData\\)")
+  AND match(TargetFilename, "(?i)\.(exe|dll|bat|ps1|vbs|js|hta|cmd)$")
+  AND NOT match(Image, "(?i)(msiexec|setup|installer|install|update)")
+| eval hunt_finding = "Executable file written to suspicious directory"
+| eval risk = "HIGH"
+| eval mitre = "T1105"
+| table _time, Computer, User, TargetFilename, Image, hunt_finding, risk, mitre
+| sort -_time
+
+
+| ============================================================
+| HUNT 12: Hunting Summary Dashboard Query
+| Aggregates all LotL findings by technique
+| ============================================================
+
+index=sysmon EventCode=1
+| eval technique = case(
+    match(Image, "(?i)certutil\.exe") AND match(CommandLine, "(?i)(-urlcache|-decode)"), "Certutil Download/Decode",
+    match(Image, "(?i)bitsadmin\.exe"), "BITSAdmin Transfer",
+    match(Image, "(?i)(powershell|pwsh)") AND match(CommandLine, "(?i)(-enc|-EncodedCommand)"), "PowerShell Encoded",
+    match(Image, "(?i)(powershell|pwsh)") AND match(CommandLine, "(?i)(IEX|DownloadString|WebClient)"), "PowerShell Download Cradle",
+    match(Image, "(?i)(mshta|wscript|cscript)\.exe"), "Script Interpreter",
+    match(Image, "(?i)(regsvr32|rundll32)\.exe"), "Binary Proxy Execution",
+    match(ParentImage, "(?i)WmiPrvSE\.exe"), "WMI Process Spawn",
+    true(), null()
+    )
+| where isnotnull(technique)
+| stats count as detections dc(Computer) as affected_hosts by technique
+| sort -detections
+| eval risk = case(
+    detections > 10, "CRITICAL",
+    detections > 5, "HIGH",
+    detections > 1, "MEDIUM",
+    true(), "LOW"
+    )

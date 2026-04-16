@@ -1,0 +1,330 @@
+| ===========================================================================
+| alerts.spl
+| MarkKings Group LLC | By Akam Dasi
+|
+| Description : Five production-ready Splunk alert SPL queries for the
+|               Security Monitoring Dashboard capstone project.
+|               Each alert maps to a MITRE ATT&CK technique and is
+|               designed to fire on the lab indexes:
+|                 - wineventlog  (Windows Security / System logs)
+|                 - sysmon       (Sysmon operational log)
+|                 - linux_logs   (Linux syslog / auth.log)
+|
+| Lab Environment:
+|   Splunk SIEM    : 192.168.56.1:8000
+|   Windows Target : 192.168.56.101
+|   Linux Target   : 192.168.56.102
+|   Kali Attacker  : 192.168.56.100
+|
+| USAGE IN SPLUNK UI:
+|   1. Go to Search & Reporting → Alert → Save As Alert
+|   2. Paste query, set schedule (e.g., every 5 minutes)
+|   3. Set trigger condition: Number of Results > 0
+|   4. Add action: Send Email / Webhook / Notable Event
+|
+| ===========================================================================
+
+
+=============================================================================
+ALERT 1 — SSH Brute Force Detection
+MITRE ATT&CK : T1110.001 — Brute Force: Password Guessing
+Severity     : HIGH
+Schedule     : Every 5 minutes | Window: Last 10 minutes
+Trigger      : results > 0
+Description  : Detects 10 or more failed SSH authentication attempts from
+               the same source IP within a 10-minute window. Classic
+               brute-force / credential stuffing against Linux targets.
+=============================================================================
+
+index=linux_logs sourcetype=syslog
+(message="Failed password*" OR message="Invalid user*" OR message="authentication failure*")
+| rex field=message "from (?P<src_ip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"
+| rex field=message "for(?: invalid user)? (?P<target_user>\S+) from"
+| eval dest_host=host
+| bucket _time span=10m
+| stats
+    count          AS failed_attempts,
+    dc(target_user) AS distinct_usernames,
+    values(target_user) AS attempted_users,
+    latest(_time)  AS last_attempt_epoch
+  by src_ip, dest_host, _time
+| where failed_attempts >= 10
+| eval last_attempt=strftime(last_attempt_epoch, "%Y-%m-%d %H:%M:%S")
+| eval alert_name="SSH Brute Force Detected"
+| eval mitre_technique="T1110.001"
+| eval severity="HIGH"
+| eval recommended_action="Block src_ip at firewall; check for successful logins after failures"
+| table alert_name, severity, mitre_technique, src_ip, dest_host,
+        failed_attempts, distinct_usernames, attempted_users, last_attempt,
+        recommended_action
+| sort - failed_attempts
+
+
+=============================================================================
+ALERT 2 — New Local Administrator Account Created
+MITRE ATT&CK : T1136.001 — Create Account: Local Account
+Severity     : CRITICAL
+Schedule     : Every 5 minutes | Window: Last 10 minutes
+Trigger      : results > 0
+Description  : Fires when Windows Security Event ID 4720 (account created)
+               is immediately followed by EID 4732 (member added to
+               Administrators group) for the same new account within
+               5 minutes, indicating a backdoor admin account.
+=============================================================================
+
+index=wineventlog (EventCode=4720 OR EventCode=4732)
+| eval event_type=case(
+    EventCode==4720, "Account Created",
+    EventCode==4732, "Added to Privileged Group",
+    true(), "Unknown"
+  )
+| eval new_account=coalesce(
+    mvindex(split(AccountName, "\\"), 1),
+    AccountName
+  )
+| eval actor=coalesce(SubjectUserName, CallerUserName)
+| eval target_group=if(EventCode==4732, GroupName, null())
+| eval src_host=host
+| stats
+    count           AS event_count,
+    values(event_type) AS event_types,
+    values(target_group) AS groups_modified,
+    min(_time)      AS first_seen_epoch,
+    max(_time)      AS last_seen_epoch,
+    values(actor)   AS actor_accounts,
+    values(src_host) AS affected_hosts
+  by new_account
+| where event_count >= 2
+| where mvcount(event_types) >= 2
+| where mvfind(groups_modified, "(?i)admin") >= 0
+| eval first_seen=strftime(first_seen_epoch, "%Y-%m-%d %H:%M:%S")
+| eval last_seen=strftime(last_seen_epoch, "%Y-%m-%d %H:%M:%S")
+| eval alert_name="New Administrator Account Created"
+| eval mitre_technique="T1136.001"
+| eval severity="CRITICAL"
+| eval recommended_action="Disable account immediately; audit who created it; check for lateral movement"
+| table alert_name, severity, mitre_technique, new_account, actor_accounts,
+        groups_modified, affected_hosts, first_seen, last_seen, recommended_action
+| sort - last_seen_epoch
+
+
+=============================================================================
+ALERT 3 — Suspicious Process Execution (LOLBin / Encoded PowerShell)
+MITRE ATT&CK : T1059.001 — Command and Scripting Interpreter: PowerShell
+               T1218     — System Binary Proxy Execution (LOLBins)
+Severity     : HIGH
+Schedule     : Every 5 minutes | Window: Last 15 minutes
+Trigger      : results > 0
+Description  : Detects PowerShell launched with obfuscation flags
+               (-EncodedCommand, -Enc, -NoP, -W Hidden, bypass) or
+               common LOLBin abuse (certutil -decode, regsvr32 /s /u,
+               mshta http, wscript, cscript with remote URLs).
+               Uses Sysmon Event ID 1 (Process Create).
+=============================================================================
+
+index=sysmon EventCode=1
+| eval CommandLine=lower(CommandLine)
+| eval Image=lower(Image)
+
+| eval is_encoded_ps=if(
+    (match(Image, "powershell") OR match(Image, "pwsh")) AND
+    (match(CommandLine, "-enc") OR
+     match(CommandLine, "-encodedcommand") OR
+     match(CommandLine, "-nop") OR
+     match(CommandLine, "bypass") OR
+     match(CommandLine, "hidden") OR
+     match(CommandLine, "iex") OR
+     match(CommandLine, "invoke-expression") OR
+     match(CommandLine, "downloadstring") OR
+     match(CommandLine, "webclient")),
+    1, 0)
+
+| eval is_lolbin=if(
+    (match(Image, "certutil") AND match(CommandLine, "-(decode|urlcache|f)")) OR
+    (match(Image, "regsvr32") AND match(CommandLine, "/s.*scrobj")) OR
+    (match(Image, "mshta") AND match(CommandLine, "http")) OR
+    (match(Image, "wscript|cscript") AND match(CommandLine, "http")) OR
+    (match(Image, "rundll32") AND match(CommandLine, "javascript")) OR
+    (match(Image, "msiexec") AND match(CommandLine, "http")),
+    1, 0)
+
+| where is_encoded_ps=1 OR is_lolbin=1
+
+| eval detection_type=case(
+    is_encoded_ps=1 AND is_lolbin=1, "Encoded PS + LOLBin",
+    is_encoded_ps=1, "Encoded/Obfuscated PowerShell",
+    is_lolbin=1, "LOLBin Abuse",
+    true(), "Unknown"
+  )
+
+| eval src_host=host
+| eval parent_process=ParentImage
+| eval username=User
+
+| stats
+    count          AS occurrences,
+    values(CommandLine) AS command_lines,
+    values(parent_process) AS parent_processes,
+    values(username) AS users,
+    min(_time)     AS first_seen_epoch,
+    max(_time)     AS last_seen_epoch
+  by Image, detection_type, src_host
+
+| eval first_seen=strftime(first_seen_epoch, "%Y-%m-%d %H:%M:%S")
+| eval last_seen=strftime(last_seen_epoch, "%Y-%m-%d %H:%M:%S")
+| eval alert_name="Suspicious Process Execution — LOLBin/Encoded PS"
+| eval mitre_technique="T1059.001 / T1218"
+| eval severity="HIGH"
+| eval recommended_action="Isolate host; capture memory; review parent process chain; check for persistence"
+| table alert_name, severity, mitre_technique, detection_type, src_host,
+        Image, users, occurrences, command_lines, parent_processes,
+        first_seen, last_seen, recommended_action
+| sort - occurrences
+
+
+=============================================================================
+ALERT 4 — Unusual Outbound Connection (Potential C2 Beacon)
+MITRE ATT&CK : T1071.001 — Application Layer Protocol: Web Protocols (C2)
+               T1571     — Non-Standard Port
+Severity     : MEDIUM–HIGH
+Schedule     : Every 10 minutes | Window: Last 30 minutes
+Trigger      : results > 0
+Description  : Detects periodic outbound connections to rare external IPs
+               on uncommon ports (not 80/443/53/22) originating from
+               internal lab hosts — a signature of C2 beaconing.
+               Uses Sysmon Event ID 3 (Network Connect).
+               Excludes known-good internal subnet 192.168.56.0/24.
+=============================================================================
+
+index=sysmon EventCode=3
+| eval dest_ip_str=DestinationIp
+| eval src_ip_str=SourceIp
+
+| where NOT (match(dest_ip_str, "^192\.168\.56\.") OR
+             match(dest_ip_str, "^10\.") OR
+             match(dest_ip_str, "^172\.(1[6-9]|2[0-9]|3[0-1])\.") OR
+             match(dest_ip_str, "^127\.") OR
+             dest_ip_str="0.0.0.0")
+
+| eval DestinationPort=tonumber(DestinationPort)
+| where NOT (DestinationPort==80 OR DestinationPort==443 OR
+             DestinationPort==53 OR DestinationPort==22 OR
+             DestinationPort==25 OR DestinationPort==587 OR
+             DestinationPort==993 OR DestinationPort==995)
+
+| eval connection_key=src_ip_str + ":" + dest_ip_str + ":" + tostring(DestinationPort)
+| eval src_host=host
+| eval process=Image
+| eval username=User
+
+| bucket _time span=5m
+| stats
+    count            AS connection_count,
+    dc(_time)        AS time_buckets_active,
+    values(process)  AS processes,
+    values(username) AS users,
+    min(_time)       AS first_seen_epoch,
+    max(_time)       AS last_seen_epoch
+  by src_host, src_ip_str, dest_ip_str, DestinationPort
+
+| where connection_count >= 3
+
+| eval beacon_interval_regularity=if(
+    time_buckets_active >= 3,
+    "Potential Beacon (regular intervals)", "Sporadic")
+
+| eval first_seen=strftime(first_seen_epoch, "%Y-%m-%d %H:%M:%S")
+| eval last_seen=strftime(last_seen_epoch, "%Y-%m-%d %H:%M:%S")
+| eval alert_name="Unusual Outbound Connection — Potential C2"
+| eval mitre_technique="T1071.001 / T1571"
+| eval severity=if(beacon_interval_regularity="Potential Beacon (regular intervals)", "HIGH", "MEDIUM")
+| eval recommended_action="Block dest_ip at perimeter; capture packets; submit dest_ip to VirusTotal/AbuseIPDB"
+| table alert_name, severity, mitre_technique, src_host, src_ip_str,
+        dest_ip_str, DestinationPort, connection_count,
+        beacon_interval_regularity, processes, users,
+        first_seen, last_seen, recommended_action
+| sort - connection_count
+
+
+=============================================================================
+ALERT 5 — New Scheduled Task Created (Persistence)
+MITRE ATT&CK : T1053.005 — Scheduled Task/Job: Scheduled Task
+Severity     : HIGH
+Schedule     : Every 5 minutes | Window: Last 15 minutes
+Trigger      : results > 0
+Description  : Fires on Windows Security Event ID 4698 (scheduled task
+               created).  Excludes known system accounts (SYSTEM,
+               LOCAL SERVICE, NETWORK SERVICE) to reduce noise.
+               Cross-correlates with Sysmon EID 1 to capture the
+               schtasks.exe command line for deeper context.
+=============================================================================
+
+index=wineventlog EventCode=4698
+| eval task_name=TaskName
+| eval task_content=TaskContent
+| eval creator=SubjectUserName
+| eval creator_domain=SubjectDomainName
+| eval src_host=host
+
+| where NOT (match(lower(creator), "system") OR
+             match(lower(creator), "local service") OR
+             match(lower(creator), "network service") OR
+             match(lower(creator), "\\$$"))
+
+| eval task_xml_lower=lower(task_content)
+
+| eval suspicious_indicators=mvappend(
+    if(match(task_xml_lower, "powershell"), "PowerShell in task", null()),
+    if(match(task_xml_lower, "cmd.exe"), "cmd.exe in task", null()),
+    if(match(task_xml_lower, "wscript|cscript"), "Script engine in task", null()),
+    if(match(task_xml_lower, "http[s]?://"), "URL in task definition", null()),
+    if(match(task_xml_lower, "regsvr32|rundll32|mshta"), "LOLBin in task", null()),
+    if(match(task_xml_lower, "-enc|-encodedcommand"), "Encoded command in task", null()),
+    if(match(task_xml_lower, "\\appdata\\|\\temp\\|\\public\\"), "Suspicious path in task", null())
+  )
+
+| eval risk_score=mvcount(suspicious_indicators) * 25
+
+| eval event_time=strftime(_time, "%Y-%m-%d %H:%M:%S")
+| eval alert_name="New Scheduled Task — Potential Persistence"
+| eval mitre_technique="T1053.005"
+| eval severity=case(
+    risk_score >= 75, "CRITICAL",
+    risk_score >= 50, "HIGH",
+    risk_score >= 25, "MEDIUM",
+    true(), "LOW"
+  )
+| eval recommended_action="Review task XML; disable if unauthorized; check creator account for compromise"
+
+| table alert_name, severity, mitre_technique, risk_score, task_name,
+        creator, creator_domain, src_host, suspicious_indicators,
+        event_time, recommended_action, task_content
+| sort - risk_score
+
+
+=============================================================================
+| BONUS — Combined Dashboard Summary Query (use in dashboard panels)
+| Returns alert counts by type for the last 24 hours (summary panel)
+=============================================================================
+
+| union
+    [ search index=linux_logs (message="Failed password*" OR message="Invalid user*")
+      | rex field=message "from (?P<src_ip>\d+\.\d+\.\d+\.\d+)"
+      | bucket _time span=10m
+      | stats count by src_ip, host, _time
+      | where count >= 10
+      | eval alert_type="SSH Brute Force" ]
+    [ search index=wineventlog (EventCode=4720 OR EventCode=4732)
+      | eval alert_type="New Admin Account" ]
+    [ search index=sysmon EventCode=1
+      | where match(lower(CommandLine), "-enc|-encodedcommand|bypass|iex|certutil.*decode")
+      | eval alert_type="Suspicious Process" ]
+    [ search index=sysmon EventCode=3
+      | where NOT match(DestinationIp, "^192\.168\.")
+      | where NOT (DestinationPort=80 OR DestinationPort=443 OR DestinationPort=53)
+      | eval alert_type="Unusual Outbound Connection" ]
+    [ search index=wineventlog EventCode=4698
+      | where NOT match(lower(SubjectUserName), "system|local service|network service")
+      | eval alert_type="New Scheduled Task" ]
+| stats count AS alert_count by alert_type
+| sort - alert_count

@@ -1,0 +1,415 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  dashboard.xml
+  MarkKings Group LLC | By Akam Dasi
+
+  Description : Splunk Classic Dashboard (XML) for the Security Monitoring
+                Dashboard capstone project.  Provides 8 panels covering:
+                  1. Alert Summary (last 24 h)
+                  2. SSH Brute Force Timeline
+                  3. Top Attacker IPs
+                  4. Suspicious Process Executions
+                  5. Unusual Outbound Connections (C2 Map)
+                  6. New Accounts & Scheduled Tasks
+                  7. Sysmon Network Activity Heatmap
+                  8. Windows Failed Logon Trend
+
+  Import:
+    Splunk UI → Dashboards → Create New Dashboard → Edit Source → paste XML
+    OR: $SPLUNK_HOME/etc/apps/search/local/data/ui/views/markkings_soc.xml
+
+  Lab Environment:
+    Splunk : 192.168.56.1:8000
+    Indexes: wineventlog, sysmon, linux_logs
+-->
+
+<dashboard version="1.1" theme="dark">
+  <label>MarkKings Group LLC — SOC Security Monitoring Dashboard</label>
+  <description>Capstone Project | By Akam Dasi | Real-time threat detection across Windows, Linux, and network telemetry</description>
+
+  <!-- ======================================================
+       ROW 1 — Alert Summary Scorecards
+       ====================================================== -->
+  <row>
+    <panel>
+      <title>SSH Brute Force Attempts (Last 24h)</title>
+      <single>
+        <search>
+          <query>
+            index=linux_logs earliest=-24h
+            (message="Failed password*" OR message="Invalid user*" OR message="authentication failure*")
+            | rex field=message "from (?P&lt;src_ip&gt;\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"
+            | bucket _time span=10m
+            | stats count by src_ip, host, _time
+            | where count &gt;= 10
+            | stats count AS brute_force_incidents
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">all</option>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x53a051","0xf8be34","0xf1813f","0xdc4e41"]</option>
+        <option name="rangeValues">[0,5,15]</option>
+        <option name="underLabel">Brute Force Incidents</option>
+        <option name="unit">events</option>
+      </single>
+    </panel>
+
+    <panel>
+      <title>New Admin Accounts Created (Last 24h)</title>
+      <single>
+        <search>
+          <query>
+            index=wineventlog earliest=-24h (EventCode=4720 OR EventCode=4732)
+            | stats dc(AccountName) AS new_admin_accounts
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x53a051","0xf1813f","0xdc4e41"]</option>
+        <option name="rangeValues">[0,1]</option>
+        <option name="underLabel">New Admin Accounts</option>
+      </single>
+    </panel>
+
+    <panel>
+      <title>Suspicious Process Executions (Last 24h)</title>
+      <single>
+        <search>
+          <query>
+            index=sysmon earliest=-24h EventCode=1
+            | where match(lower(CommandLine), "-enc|-encodedcommand|bypass|iex|invoke-expression|certutil.*-decode|mshta.*http|regsvr32.*scrobj")
+            | stats count AS suspicious_procs
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x53a051","0xf8be34","0xf1813f","0xdc4e41"]</option>
+        <option name="rangeValues">[0,3,10]</option>
+        <option name="underLabel">Suspicious Executions</option>
+      </single>
+    </panel>
+
+    <panel>
+      <title>Unusual Outbound Connections (Last 24h)</title>
+      <single>
+        <search>
+          <query>
+            index=sysmon earliest=-24h EventCode=3
+            | where NOT (match(DestinationIp, "^192\.168\.56\.") OR match(DestinationIp, "^10\.") OR match(DestinationIp, "^127\."))
+            | where NOT (DestinationPort=80 OR DestinationPort=443 OR DestinationPort=53 OR DestinationPort=22)
+            | stats dc(DestinationIp) AS unusual_dests
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x53a051","0xf8be34","0xdc4e41"]</option>
+        <option name="rangeValues">[0,1]</option>
+        <option name="underLabel">Unique External IPs</option>
+      </single>
+    </panel>
+
+    <panel>
+      <title>New Scheduled Tasks (Last 24h)</title>
+      <single>
+        <search>
+          <query>
+            index=wineventlog earliest=-24h EventCode=4698
+            | where NOT match(lower(SubjectUserName), "system|local service|network service")
+            | stats count AS new_tasks
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="colorBy">value</option>
+        <option name="colorMode">block</option>
+        <option name="rangeColors">["0x53a051","0xf8be34","0xdc4e41"]</option>
+        <option name="rangeValues">[0,1]</option>
+        <option name="underLabel">New Scheduled Tasks</option>
+      </single>
+    </panel>
+  </row>
+
+  <!-- ======================================================
+       ROW 2 — Alert Timeline + Top Attacker IPs
+       ====================================================== -->
+  <row>
+    <panel>
+      <title>Security Alert Timeline (Last 24h)</title>
+      <chart>
+        <search>
+          <query>
+            | union
+                [ search index=linux_logs earliest=-24h (message="Failed password*" OR message="Invalid user*")
+                  | eval alert_type="SSH Brute Force" | timechart span=30m count by alert_type ]
+                [ search index=wineventlog earliest=-24h (EventCode=4720 OR EventCode=4732)
+                  | eval alert_type="New Admin Account" | timechart span=30m count by alert_type ]
+                [ search index=sysmon earliest=-24h EventCode=1
+                  | where match(lower(CommandLine), "-enc|bypass|iex|certutil.*-decode")
+                  | eval alert_type="Suspicious Process" | timechart span=30m count by alert_type ]
+                [ search index=wineventlog earliest=-24h EventCode=4698
+                  | where NOT match(lower(SubjectUserName), "system|local service")
+                  | eval alert_type="New Scheduled Task" | timechart span=30m count by alert_type ]
+            | timechart span=30m sum(count) by alert_type
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">line</option>
+        <option name="charting.chart.nullValueMode">connect</option>
+        <option name="charting.legend.placement">bottom</option>
+        <option name="charting.axisTitleX.text">Time</option>
+        <option name="charting.axisTitleY.text">Event Count</option>
+        <option name="charting.drilldown">all</option>
+      </chart>
+    </panel>
+
+    <panel>
+      <title>Top 10 Attacker Source IPs</title>
+      <chart>
+        <search>
+          <query>
+            | union
+                [ search index=linux_logs earliest=-24h (message="Failed password*" OR message="Invalid user*")
+                  | rex field=message "from (?P&lt;src_ip&gt;\d+\.\d+\.\d+\.\d+)"
+                  | stats count by src_ip ]
+                [ search index=sysmon earliest=-24h EventCode=3
+                  | where NOT (match(DestinationIp, "^192\.168\.") OR match(DestinationIp, "^127\."))
+                  | rename SourceIp AS src_ip
+                  | stats count by src_ip ]
+            | stats sum(count) AS total_events by src_ip
+            | sort -total_events
+            | head 10
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.chart.orientation">horizontal</option>
+        <option name="charting.axisTitleY.text">Source IP</option>
+        <option name="charting.axisTitleX.text">Event Count</option>
+        <option name="charting.legend.placement">none</option>
+        <option name="charting.drilldown">all</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- ======================================================
+       ROW 3 — Suspicious Processes + Outbound Connections
+       ====================================================== -->
+  <row>
+    <panel>
+      <title>Suspicious Process Executions — Detail</title>
+      <table>
+        <search>
+          <query>
+            index=sysmon earliest=-24h EventCode=1
+            | where match(lower(CommandLine), "-enc|-encodedcommand|bypass|iex|invoke-expression|certutil.*-decode|mshta.*http|regsvr32.*scrobj|wscript.*http")
+            | eval detection=case(
+                match(lower(CommandLine), "-enc|-encodedcommand"), "Encoded Command",
+                match(lower(CommandLine), "bypass|iex|invoke-expression"), "PowerShell Bypass",
+                match(lower(CommandLine), "certutil.*-decode"), "Certutil Decode",
+                match(lower(CommandLine), "mshta.*http"), "MSHTA Remote",
+                match(lower(CommandLine), "regsvr32.*scrobj"), "Regsvr32 COM",
+                true(), "Suspicious"
+              )
+            | eval time=strftime(_time, "%Y-%m-%d %H:%M:%S")
+            | eval image_short=replace(Image, ".*\\\\", "")
+            | table time, host, User, image_short, detection, ParentImage, CommandLine
+            | rename time AS Time, host AS Host, User AS User,
+                     image_short AS Process, detection AS Detection,
+                     ParentImage AS "Parent Process", CommandLine AS "Command Line"
+            | sort -Time
+            | head 50
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">row</option>
+        <option name="wrap">true</option>
+        <option name="rowNumbers">true</option>
+        <format type="color" field="Detection">
+          <colorPalette type="map">{"Encoded Command":"#dc4e41","PowerShell Bypass":"#f1813f","Certutil Decode":"#dc4e41","MSHTA Remote":"#dc4e41","Regsvr32 COM":"#f1813f","Suspicious":"#f8be34"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Unusual Outbound Connections — Potential C2</title>
+      <table>
+        <search>
+          <query>
+            index=sysmon earliest=-24h EventCode=3
+            | where NOT (match(DestinationIp, "^192\.168\.56\.") OR match(DestinationIp, "^10\.") OR match(DestinationIp, "^172\.(1[6-9]|2[0-9]|3[0-1])\.") OR match(DestinationIp, "^127\."))
+            | where NOT (DestinationPort=80 OR DestinationPort=443 OR DestinationPort=53 OR DestinationPort=22 OR DestinationPort=25 OR DestinationPort=587)
+            | eval time=strftime(_time, "%Y-%m-%d %H:%M:%S")
+            | eval process_short=replace(Image, ".*\\\\", "")
+            | stats
+                count AS connections,
+                values(DestinationPort) AS ports,
+                min(time) AS first_seen,
+                max(time) AS last_seen,
+                values(process_short) AS processes
+              by host, SourceIp, DestinationIp
+            | eval risk=if(connections &gt;= 5, "HIGH", if(connections &gt;= 2, "MEDIUM", "LOW"))
+            | sort -connections
+            | head 30
+            | rename host AS Host, SourceIp AS "Source IP", DestinationIp AS "Destination IP",
+                     connections AS Connections, ports AS Ports, first_seen AS "First Seen",
+                     last_seen AS "Last Seen", processes AS Processes, risk AS Risk
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">row</option>
+        <option name="wrap">false</option>
+        <format type="color" field="Risk">
+          <colorPalette type="map">{"HIGH":"#dc4e41","MEDIUM":"#f1813f","LOW":"#f8be34"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ======================================================
+       ROW 4 — Windows Failed Logons + New Accounts / Tasks
+       ====================================================== -->
+  <row>
+    <panel>
+      <title>Windows Failed Logon Trend (Last 24h)</title>
+      <chart>
+        <search>
+          <query>
+            index=wineventlog earliest=-24h EventCode=4625
+            | timechart span=1h count AS "Failed Logons"
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">column</option>
+        <option name="charting.chart.stackMode">default</option>
+        <option name="charting.axisTitleX.text">Time</option>
+        <option name="charting.axisTitleY.text">Failed Logon Count</option>
+        <option name="charting.legend.placement">none</option>
+        <option name="charting.seriesColors">["0xdc4e41"]</option>
+      </chart>
+    </panel>
+
+    <panel>
+      <title>New Accounts &amp; Scheduled Tasks (Last 24h)</title>
+      <table>
+        <search>
+          <query>
+            | union
+                [ search index=wineventlog earliest=-24h EventCode=4720
+                  | eval event_type="Account Created"
+                  | eval subject=SubjectUserName
+                  | eval object=AccountName
+                  | eval time=strftime(_time, "%Y-%m-%d %H:%M:%S")
+                  | table time, host, event_type, subject, object ]
+                [ search index=wineventlog earliest=-24h EventCode=4698
+                  | where NOT match(lower(SubjectUserName), "system|local service|network service")
+                  | eval event_type="Scheduled Task Created"
+                  | eval subject=SubjectUserName
+                  | eval object=TaskName
+                  | eval time=strftime(_time, "%Y-%m-%d %H:%M:%S")
+                  | table time, host, event_type, subject, object ]
+            | sort -time
+            | head 30
+            | rename time AS Time, host AS Host, event_type AS "Event Type",
+                     subject AS "Actor Account", object AS "Created Object"
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">row</option>
+        <format type="color" field="Event Type">
+          <colorPalette type="map">{"Account Created":"#dc4e41","Scheduled Task Created":"#f1813f"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ======================================================
+       ROW 5 — Sysmon Activity Heatmap by Host
+       ====================================================== -->
+  <row>
+    <panel>
+      <title>Sysmon Event Distribution by Host (Last 24h)</title>
+      <chart>
+        <search>
+          <query>
+            index=sysmon earliest=-24h
+            | eval event_name=case(
+                EventCode=1,  "1-ProcessCreate",
+                EventCode=3,  "3-NetworkConnect",
+                EventCode=5,  "5-ProcessTerminate",
+                EventCode=7,  "7-ImageLoad",
+                EventCode=8,  "8-CreateRemoteThread",
+                EventCode=10, "10-ProcessAccess",
+                EventCode=11, "11-FileCreate",
+                EventCode=12, "12-RegistryAddDelete",
+                EventCode=13, "13-RegistryValueSet",
+                EventCode=22, "22-DNSQuery",
+                true(), "Other"
+              )
+            | stats count by host, event_name
+            | xyseries host, event_name, count
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.chart.stackMode">stacked</option>
+        <option name="charting.axisTitleY.text">Event Count</option>
+        <option name="charting.legend.placement">right</option>
+      </chart>
+    </panel>
+
+    <panel>
+      <title>SSH Auth Log — Top Targeted Usernames</title>
+      <chart>
+        <search>
+          <query>
+            index=linux_logs earliest=-24h
+            (message="Failed password*" OR message="Invalid user*")
+            | rex field=message "(?:for|for invalid user) (?P&lt;username&gt;\S+) from"
+            | stats count by username
+            | sort -count
+            | head 15
+          </query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">pie</option>
+        <option name="charting.legend.placement">right</option>
+        <option name="charting.drilldown">all</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- Footer note -->
+  <row>
+    <panel>
+      <html>
+        <p style="text-align:center; color:#999; font-size:12px; margin:8px 0;">
+          MarkKings Group LLC — Security Operations Center Dashboard
+          | By Akam Dasi
+          | Lab Indexes: wineventlog, sysmon, linux_logs
+          | MITRE ATT&amp;CK: T1110, T1136, T1059.001, T1218, T1071, T1571, T1053.005
+          | For lab use only — not for production deployment without review
+        </p>
+      </html>
+    </panel>
+  </row>
+
+</dashboard>

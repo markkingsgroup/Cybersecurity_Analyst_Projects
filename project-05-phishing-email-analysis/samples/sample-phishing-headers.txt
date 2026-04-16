@@ -1,0 +1,118 @@
+Return-Path: <it-support@securelogin-update.xyz>
+Received: from mail-out.securelogin-update.xyz (mail-out.securelogin-update.xyz [185.234.219.45])
+        by mx1.markingsgroup-internal.local (Postfix) with ESMTP id A43BC1F2B4
+        for <employee@markkingsgroup.com>; Mon, 06 Apr 2026 09:14:33 -0500 (EST)
+Received: from [10.20.30.1] (unknown [185.234.219.45])
+        by mail-out.securelogin-update.xyz (Postfix) with ESMTPSA id D1E2A007B3
+        for <employee@markkingsgroup.com>; Mon, 06 Apr 2026 14:14:29 +0000 (UTC)
+X-Originating-IP: 185.234.219.45
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=securelogin-update.xyz;
+        s=mail; t=1712413469; bh=FAKEDIKIM0000000000000000000000000000000=;
+        h=From:To:Subject:Date:Message-ID;
+        b=INVALIDSIGNATURE00000000000000000000000000000000000000000000000000000000
+Received-SPF: softfail (mx1.markkingsgroup-internal.local: 185.234.219.45 is not permitted
+        sender for domain securelogin-update.xyz) receiver=mx1.markkingsgroup-internal.local;
+        identity=mailfrom; envelope-from="it-support@securelogin-update.xyz";
+        helo=mail-out.securelogin-update.xyz
+Authentication-Results: mx1.markkingsgroup-internal.local;
+        dkim=fail (signature did not verify) header.d=securelogin-update.xyz;
+        spf=softfail smtp.mailfrom=securelogin-update.xyz;
+        dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=securelogin-update.xyz
+X-Mailer: PHPMailer 6.5.0 (https://github.com/PHPMailer/PHPMailer)
+Message-ID: <20260406141429.D1E2A007B3@mail-out.securelogin-update.xyz>
+Date: Mon, 06 Apr 2026 14:14:29 +0000 (UTC)
+From: "IT Support - MarkKings Group" <it-support@securelogin-update.xyz>
+To: employee@markkingsgroup.com
+Reply-To: noreply@m365-helpdesk.info
+Subject: [ACTION REQUIRED] Your Microsoft 365 Account Will Be Suspended
+
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="----=_Part_42_2124637680.1712413469"
+
+------=_Part_42_2124637680.1712413469
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+
+<!DOCTYPE html>
+<html>
+<head><title>Microsoft 365 Security Alert</title></head>
+<body style="font-family: Arial, sans-serif;">
+
+<img src="http://m365-helpdesk.info/assets/ms-logo-fake.png" alt="Microsoft 365" />
+
+<h2 style="color: #d73a49;">URGENT: Your Account Requires Verification</h2>
+
+<p>Dear MarkKings Group LLC Employee,</p>
+
+<p>Our security systems have detected <strong>unusual sign-in activity</strong> on your 
+Microsoft 365 account from an unrecognized device located in <strong>Bucharest, Romania</strong>.</p>
+
+<p>To prevent unauthorized access, your account will be <strong>suspended within 24 hours</strong> 
+unless you verify your identity immediately.</p>
+
+<p>
+<a href="http://securelogin-update.xyz/m365/verify?token=Xk9mP2qL4nR7vT0sW5aB8cD3eF6gH1&user=employee@markkingsgroup.com">
+Click here to verify your account and restore access
+</a>
+</p>
+
+<p>Alternatively, copy this URL into your browser:<br/>
+hxxp://securelogin-update[.]xyz/m365/verify?token=Xk9mP2qL4nR7vT0sW5aB8cD3eF6gH1
+</p>
+
+<p>If you do not verify within 24 hours, your account will be locked and you will need to 
+contact your administrator at it-support@securelogin-update.xyz</p>
+
+<p>For questions, contact our support team: helpdesk@m365-helpdesk.info</p>
+
+<p>You may also be redirected to: https://drive.google.com.m365-helpdesk.info/doc/verify</p>
+
+<hr/>
+<small>Microsoft Corporation | One Microsoft Way | Redmond, WA 98052</small>
+<small>This message was sent to: employee@markkingsgroup.com</small>
+</body>
+</html>
+
+------=_Part_42_2124637680.1712413469
+Content-Type: application/pdf; name="Account_Verification_Form.pdf"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="Account_Verification_Form.pdf"
+
+JVBERi0xLjQKJeLjz9MKNSAwIG9iago8PAovVHlwZSAvUGFnZQovUGFyZW50IDQgMCBSCi9NZWRp
+YUJveCBbMCAwIDYxMiA3OTJdCi9Db250ZW50cyA2IDAgUgovUmVzb3VyY2VzIDcgMCBSCj4+CmVu
+ZG9iagooVEhJUyBJUyBBIFNJTVVMQVRFRCBBVFRBQ0hNRU5UIEZPUiBMQUIgUFVSUE9TRVMgT05M
+WSkK
+
+------=_Part_42_2124637680.1712413469--
+
+# ============================================================
+# ANALYSIS NOTES — For training purposes
+# ============================================================
+#
+# RED FLAGS IN THIS EMAIL:
+# 1. From: display says "MarkKings Group" but address is securelogin-update.xyz (not markkingsgroup.com)
+# 2. Reply-To: goes to m365-helpdesk.info (different domain from From)
+# 3. Received-SPF: SOFTFAIL (the sending IP is not authorized by the domain's SPF record)
+# 4. DKIM: FAIL (signature did not verify — message may have been tampered with)
+# 5. DMARC: FAIL (neither SPF nor DKIM aligned with the From domain)
+# 6. X-Mailer: PHPMailer (commonly used in phishing kits, not legitimate Microsoft infrastructure)
+# 7. Originating IP: 185.234.219.45 — check AbuseIPDB and VirusTotal for this IP
+# 8. Urgency tactic: "24 hours", "URGENT", "ACTION REQUIRED"
+# 9. URL domain: securelogin-update.xyz — registered recently, not Microsoft
+# 10. Defanged URL in body: hxxp://securelogin-update[.]xyz — attacker tried to evade scanners
+# 11. Subdomain squatting: drive.google.com.m365-helpdesk.info — not Google, it's m365-helpdesk.info
+# 12. PDF attachment — could contain macros or links
+#
+# IOCs TO EXTRACT:
+#   IPs:     185.234.219.45
+#   Domains: securelogin-update.xyz, m365-helpdesk.info
+#   URLs:    http://securelogin-update.xyz/m365/verify?token=...
+#            http://m365-helpdesk.info/assets/ms-logo-fake.png
+#            https://drive.google.com.m365-helpdesk.info/doc/verify
+#   Emails:  it-support@securelogin-update.xyz
+#            noreply@m365-helpdesk.info
+#            helpdesk@m365-helpdesk.info
+#
+# ATTACK TYPE: Credential Harvesting Phishing (MITRE T1566.001)
+# TARGET: Microsoft 365 credentials via fake login page
+# ============================================================

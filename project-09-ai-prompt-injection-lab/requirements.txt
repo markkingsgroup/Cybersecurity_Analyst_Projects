@@ -1,0 +1,6 @@
+# requirements.txt
+# Project 09: AI Prompt Injection Attack Lab
+# MarkKings Group LLC | By Akam Dasi
+
+requests>=2.28.0
+python-dotenv>=1.0.0
